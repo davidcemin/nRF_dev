@@ -6,6 +6,7 @@
 #include <zephyr/net/net_if.h>
 #include "net/wifi_mgr.h"
 #include "net/rtp_receiver.hpp"
+#include "ble/ble_audio.hpp"
 #include "cli/shell_commands.hpp"
 
 LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
@@ -110,9 +111,24 @@ int main(void)
     
     LOG_INF("RtpReceiver created successfully");
 
+    // Initialize BLE
+    printk("Initializing Bluetooth LE...\n");
+    static BleAudio* bleAudio = nullptr;
+    bleAudio = new BleAudio();
+    printk("BleAudio created at %p\n", bleAudio);
+    
+    int ble_ret = bleAudio->init();
+    if (ble_ret < 0) {
+        LOG_ERR("Failed to initialize BLE: %d", ble_ret);
+        printk("BLE initialization failed: %d\n", ble_ret);
+    } else {
+        LOG_INF("BLE initialized successfully");
+        printk("BLE initialized successfully\n");
+    }
+
     // Initialize shell commands
     printk("Initializing shell commands...\n");
-    shell_init(*rtpReceiver);
+    shell_init(*rtpReceiver, *bleAudio);
     printk("Shell commands initialized\n");
     LOG_INF("Shell commands initialized");
 

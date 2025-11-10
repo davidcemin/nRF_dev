@@ -1,5 +1,6 @@
 #include "shell_commands.hpp"
 #include "../net/wifi_mgr.h"
+#include "../ble/ble_audio.hpp"
 #include <zephyr/shell/shell.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/printk.h>
@@ -11,6 +12,7 @@ LOG_MODULE_REGISTER(shell_cmds, LOG_LEVEL_INF);
 
 // Global references to managers (set during init)
 static RtpReceiver* g_rtp = nullptr;
+static BleAudio* g_ble = nullptr;
 
 // Connection status command (workaround for broken wifi status)
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
@@ -184,6 +186,121 @@ static int cmd_test_print(const struct shell *sh, size_t argc, char **argv)
     return 0;
 }
 
+// BLE scan command
+static int cmd_ble_scan(const struct shell *sh, size_t argc, char **argv)
+{
+    if (!g_ble) {
+        shell_error(sh, "BLE not initialized");
+        return -ENODEV;
+    }
+
+    uint32_t timeout = 10;  // Default 10 seconds
+    if (argc > 1) {
+        timeout = static_cast<uint32_t>(atoi(argv[1]));
+    }
+
+    shell_print(sh, "Starting BLE scan for %u seconds...", timeout);
+    int ret = g_ble->startScan(timeout);
+    if (ret < 0) {
+        shell_error(sh, "Failed to start scan: %d", ret);
+        return ret;
+    }
+
+    return 0;
+}
+
+// BLE stop scan command
+static int cmd_ble_stop_scan(const struct shell *sh, size_t argc, char **argv)
+{
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+
+    if (!g_ble) {
+        shell_error(sh, "BLE not initialized");
+        return -ENODEV;
+    }
+
+    g_ble->stopScan();
+    shell_print(sh, "Scan stopped");
+    return 0;
+}
+
+// BLE connect command
+static int cmd_ble_connect(const struct shell *sh, size_t argc, char **argv)
+{
+    if (!g_ble) {
+        shell_error(sh, "BLE not initialized");
+        return -ENODEV;
+    }
+
+    if (argc < 2) {
+        shell_error(sh, "Usage: ble connect <addr>");
+        shell_print(sh, "Example: ble connect AA:BB:CC:DD:EE:FF");
+        return -EINVAL;
+    }
+
+    const char* addr = argv[1];
+    shell_print(sh, "Connecting to %s...", addr);
+
+    int ret = g_ble->connect(addr);
+    if (ret < 0) {
+        shell_error(sh, "Failed to connect: %d", ret);
+        return ret;
+    }
+
+    shell_print(sh, "Connection initiated (check logs for status)");
+    return 0;
+}
+
+// BLE disconnect command
+static int cmd_ble_disconnect(const struct shell *sh, size_t argc, char **argv)
+{
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+
+    if (!g_ble) {
+        shell_error(sh, "BLE not initialized");
+        return -ENODEV;
+    }
+
+    if (!g_ble->isConnected()) {
+        shell_warn(sh, "Not connected to any device");
+        return 0;
+    }
+
+    g_ble->disconnect();
+    shell_print(sh, "Disconnected");
+    return 0;
+}
+
+// BLE status command
+static int cmd_ble_status(const struct shell *sh, size_t argc, char **argv)
+{
+    ARG_UNUSED(argc);
+    ARG_UNUSED(argv);
+
+    if (!g_ble) {
+        shell_error(sh, "BLE not initialized");
+        return -ENODEV;
+    }
+
+    shell_print(sh, "=== BLE Status ===");
+    
+    if (g_ble->isConnected()) {
+        char addr[20];
+        if (g_ble->getConnectedAddr(addr, sizeof(addr)) == 0) {
+            shell_print(sh, "Status: Connected");
+            shell_print(sh, "Device: %s", addr);
+        } else {
+            shell_print(sh, "Status: Connected (address unavailable)");
+        }
+    } else {
+        shell_print(sh, "Status: Not connected");
+    }
+
+    return 0;
+}
+
 // Define RTP subcommands
 SHELL_STATIC_SUBCMD_SET_CREATE(rtp_cmds,
     SHELL_CMD_ARG(start, NULL, 
@@ -201,13 +318,39 @@ SHELL_STATIC_SUBCMD_SET_CREATE(rtp_cmds,
     SHELL_SUBCMD_SET_END
 );
 
-// Register root commands - only RTP and test (WiFi is provided by CONFIG_NET_L2_WIFI_SHELL)
+// Define BLE subcommands
+SHELL_STATIC_SUBCMD_SET_CREATE(ble_cmds,
+    SHELL_CMD_ARG(scan, NULL, 
+                  "Scan for Bluetooth devices\n"
+                  "Usage: ble scan [timeout_sec]\n"
+                  "  timeout_sec - Scan duration (default: 10)", 
+                  cmd_ble_scan, 1, 1),
+    SHELL_CMD_ARG(stop, NULL, 
+                  "Stop scanning", 
+                  cmd_ble_stop_scan, 1, 0),
+    SHELL_CMD_ARG(connect, NULL, 
+                  "Connect to a Bluetooth device\n"
+                  "Usage: ble connect <addr>\n"
+                  "  addr - Device address (e.g., AA:BB:CC:DD:EE:FF)", 
+                  cmd_ble_connect, 2, 0),
+    SHELL_CMD_ARG(disconnect, NULL, 
+                  "Disconnect from device", 
+                  cmd_ble_disconnect, 1, 0),
+    SHELL_CMD_ARG(status, NULL, 
+                  "Show BLE status", 
+                  cmd_ble_status, 1, 0),
+    SHELL_SUBCMD_SET_END
+);
+
+// Register root commands
 SHELL_CMD_REGISTER(rtp, &rtp_cmds, "RTP receiver commands", NULL);
+SHELL_CMD_REGISTER(ble, &ble_cmds, "Bluetooth LE commands", NULL);
 SHELL_CMD_REGISTER(status, NULL, "Show connection status", cmd_status);
 SHELL_CMD_REGISTER(test, NULL, "Test print output", cmd_test_print);
 
-void shell_init(RtpReceiver& rtp)
+void shell_init(RtpReceiver& rtp, BleAudio& ble)
 {
     g_rtp = &rtp;
+    g_ble = &ble;
     LOG_INF("Shell commands initialized");
 }

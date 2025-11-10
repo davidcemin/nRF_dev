@@ -1,6 +1,9 @@
 # WiFi RTP/UDP Receiver for nRF7002-DK
 cmake_minimum_required(VERSION 3.20.0)
 
+# Workaround for libmetal CMake version issue
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+
 # Explicitly add nRF7002 WiFi configuration
 set(CONF_FILE "prj.conf;nrf7002.conf")
 
@@ -26,6 +29,7 @@ target_sources(app PRIVATE
     src/main.cpp
     src/net/wifi_mgr.c
     src/net/rtp_receiver.cpp
+    src/ble/ble_audio.cpp
     src/cli/shell_commands.cpp
 )
 
@@ -33,5 +37,6 @@ target_sources(app PRIVATE
 target_include_directories(app PRIVATE
     src/
     src/net/
+    src/ble/
     src/cli/
 )
