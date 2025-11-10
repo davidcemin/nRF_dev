@@ -9,50 +9,77 @@ Features:
 - ✅ WiFi connection (WPA2) via command line or auto-connect
 - ✅ UDP socket server with manual start/stop
 - ✅ RTP packet reception and parsing
+- ✅ **Bluetooth LE** - Scan and connect to BLE devices
+- ✅ **Dual-core operation** - nRF5340 Application + Network cores
 - ✅ Modern C++ practices (references, std::string, std::array)
 
-**Coming later:** Bluetooth LE Audio streaming to wireless headphones
+**Current Status:** WiFi RTP reception + BLE connection working. Audio streaming over BLE in progress.
 
 ## Hardware Required
 
-- **nRF7002-DK** (Nordic Semiconductor development kit)
+- **nRF7002-DK** (Nordic Semiconductor development kit with nRF5340 + nRF7002)
+  - nRF5340: Dual-core Arm Cortex-M33 (Application + Network cores)
+  - nRF7002: WiFi 6 companion IC
 - WiFi network (2.4GHz)
 - Mac/PC for streaming audio
+- Optional: BLE-enabled device for testing Bluetooth features
 
 ## Architecture
 
 ```
-┌─────────────┐        WiFi         ┌──────────────┐
-│   Mac/PC    │─────────────────────▶│  nRF7002-DK  │
-│             │    RTP over UDP      │              │
-│ (Python     │       Port 5004      │  (C++ App)   │
-│  Streamer)  │                      │              │
-└─────────────┘                      └──────────────┘
-                                            │
-                                            ▼
-                                     [Audio Processing]
-                                            │
-                                            ▼
-                                     (Future: BLE Audio)
+┌─────────────┐        WiFi         ┌──────────────────────────┐
+│   Mac/PC    │─────────────────────▶│     nRF7002-DK          │
+│             │    RTP over UDP      │                          │
+│ (Python     │       Port 5004      │  ┌────────────────────┐  │
+│  Streamer)  │                      │  │ Application Core   │  │
+└─────────────┘                      │  │ - WiFi (nRF7002)  │  │
+                                     │  │ - BLE Host Stack   │  │
+                                     │  │ - RTP Receiver     │  │
+                                     │  │ - Shell/CLI        │  │
+                                     │  └─────────┬──────────┘  │
+                                     │            │ IPC         │
+                                     │  ┌─────────▼──────────┐  │
+                                     │  │ Network Core       │  │
+                                     │  │ - BT Controller    │  │
+                                     │  │ - HCI IPC          │  │
+       Bluetooth LE                  │  └────────────────────┘  │
+    ┌──────────────────────────────────────────┘                │
+    │                                 └──────────────────────────┘
+    ▼
+┌─────────────┐
+│ BLE Device  │
+│ (e.g., Mac, │
+│  Headphones)│
+└─────────────┘
 ```
 
 ## Project Structure
 
 ```
 audioBle/
-├── CMakeLists.txt          # Build configuration
-├── prj.conf                # Zephyr project config
+├── CMakeLists.txt          # Build configuration (with sysbuild)
+├── prj.conf                # Application core Zephyr config
 ├── Kconfig                 # Configuration menu
+├── Kconfig.sysbuild        # Sysbuild configuration
+├── sysbuild.conf           # Sysbuild settings (network core)
+├── sysbuild/
+│   └── hci_ipc/
+│       └── prj.conf        # Network core configuration overlay
 ├── src/
-│   ├── main.cpp           # Main application
-│   ├── wifi_manager.hpp   # WiFi connection management
-│   ├── wifi_manager.cpp
-│   ├── rtp_receiver.hpp   # RTP/UDP packet reception
-│   ├── rtp_receiver.cpp
-│   ├── shell_commands.hpp # CLI interface
-│   └── shell_commands.cpp
+│   ├── main.cpp            # Main application
+│   ├── net/
+│   │   ├── wifi_mgr.c      # WiFi connection management
+│   │   ├── wifi_mgr.h
+│   │   ├── rtp_receiver.cpp # RTP/UDP packet reception
+│   │   └── rtp_receiver.hpp
+│   ├── ble/
+│   │   ├── ble_audio.cpp   # BLE scanning, connection
+│   │   └── ble_audio.hpp
+│   └── cli/
+│       ├── shell_commands.cpp # CLI interface (WiFi, RTP, BLE)
+│       └── shell_commands.hpp
 └── tools/
-    └── stream_audio.py    # Python audio streaming tool
+    └── stream_audio.py     # Python audio streaming tool
 ```
 
 ## C++ Design Decisions
@@ -75,8 +102,18 @@ audioBle/
 
 ### Prerequisites
 
-1. Install [nRF Connect SDK](https://www.nordicsemi.com/Products/Development-software/nrf-connect-sdk) (v2.5.0 or later)
+1. Install [nRF Connect SDK](https://www.nordicsemi.com/Products/Development-software/nrf-connect-sdk) (v2.9.2 or later)
 2. Set up Zephyr environment
+3. Install nRF Command Line Tools (includes `nrfjprog`)
+
+### Important: Dual-Core Architecture
+
+The nRF5340 has **two cores** that must be flashed separately:
+
+- **Application Core (CPUAPP)**: Runs WiFi, BLE host, RTP receiver, and main application
+- **Network Core (CPUNET)**: Runs Bluetooth controller (HCI IPC firmware)
+
+Both cores are required for Bluetooth functionality!
 
 ### Configure WiFi Credentials (Optional)
 
@@ -95,13 +132,76 @@ Navigate to: `WiFi RTP Receiver Settings` and set:
 
 ### Build
 
+The build system uses **sysbuild** to compile both cores automatically:
+
 ```bash
 # From the audioBle directory
-west build -b nrf7002dk
+west build -b nrf7002dk/nrf5340/cpuapp
+```
 
-# Flash to device
+This generates:
+- `build/merged.hex` - Application core firmware (WiFi + BLE host)
+- `build/merged_CPUNET.hex` - Network core firmware (Bluetooth controller)
+
+### Flash Both Cores
+
+**You must flash BOTH cores** for Bluetooth to work:
+
+#### 1. Flash Network Core (Bluetooth Controller)
+
+```bash
+nrfjprog --program build/merged_CPUNET.hex --chiperase --verify -f nrf53 --coprocessor CP_NETWORK --reset
+```
+
+Expected output:
+```
+[ #################### ]   0.3s | Erase file - Done erasing
+[ #################### ]   1.0s | Program file - Done programming
+[ #################### ]   1.0s | Verify file - Done verifying
+Applying system reset.
+Run.
+```
+
+#### 2. Flash Application Core (Main Firmware)
+
+```bash
+nrfjprog --program build/merged.hex --chiperase --verify -f nrf53 --coprocessor CP_APPLICATION --reset
+```
+
+Expected output:
+```
+[ #################### ]   0.5s | Erase file - Done erasing
+[ #################### ]   6.0s | Program file - Done programming
+[ #################### ]   6.1s | Verify file - Done verifying
+Applying system reset.
+Run.
+```
+
+**⚠️ Important Notes:**
+- Always flash the **Network Core first**, then the Application Core
+- Use `--chiperase` for the first flash or when making major changes
+- For incremental updates (code-only changes), you can omit `--chiperase` and use `--sectorerase` or just `--program --verify` for faster flashing
+- If you only changed application code (not Bluetooth configuration), you can skip reflashing the Network Core
+
+### Quick Incremental Flash (Development)
+
+After making changes to your application code:
+
+```bash
+# Rebuild
+west build -b nrf7002dk/nrf5340/cpuapp
+
+# Flash only application core (faster)
+nrfjprog --program build/merged.hex --verify -f nrf53 --coprocessor CP_APPLICATION --reset
+```
+
+### Alternative: Use West Flash (Slower but Automatic)
+
+```bash
 west flash
 ```
+
+This flashes both cores but is slower than using `nrfjprog` directly.
 
 ## Running the Demo
 
@@ -160,11 +260,37 @@ Stream audio with:
   python3 stream_audio.py song.mp3 192.168.1.100 5004
 ```
 
-### 4. Stream Audio from Your Mac
+### 4. (Optional) Test Bluetooth LE
+
+Scan for nearby BLE devices:
+
+```bash
+wifi-rtp:~$ ble scan 10
+Starting BLE scan for 10 seconds...
+[00:00:04] <inf> ble_audio: Found: AirPods Pro [00:F3:9F:76:20:F4 (public)] RSSI: -50 dBm
+[00:00:05] <inf> ble_audio: Found: <Unknown> [5E:CF:E9:6E:FE:0E (random)] RSSI: -43 dBm
+...
+```
+
+Connect to a device:
+
+```bash
+wifi-rtp:~$ ble connect 00:F3:9F:76:20:F4
+Connecting to 00:F3:9F:76:20:F4...
+Connection initiated (check logs for status)
+
+wifi-rtp:~$ ble status
+=== BLE Status ===
+Status: Connected (address unavailable)
+```
+
+**Note:** Audio streaming over BLE is not yet implemented. Currently supports scanning and connecting only.
+
+### 5. Stream Audio from Your Mac
 
 See instructions below in "Streaming Audio" section.
 
-### 5. Check Status Anytime
+### 6. Check Status Anytime
 
 ```bash
 wifi-rtp:~$ wifi status
@@ -280,12 +406,34 @@ On the nRF7002-DK console, you should see:
 
 ## Next Steps
 
-Future enhancements:
-1. ✅ **Current**: WiFi RTP reception
-2. 🔲 Audio buffering and processing
-3. 🔲 LC3 codec integration
-4. 🔲 Bluetooth LE Audio transmission
-5. 🔲 Connection to wireless headphones
+Current status and roadmap:
+
+### ✅ Completed
+1. WiFi connectivity with WPA2-PSK
+2. RTP/UDP packet reception
+3. Interactive shell/CLI interface
+4. Dual-core nRF5340 operation (Application + Network cores)
+5. Bluetooth LE scanning and connection
+6. BLE device discovery and pairing
+
+### 🔄 In Progress
+- BLE audio streaming implementation
+- Audio codec selection (L2CAP CoC vs LE Audio)
+
+### 🔲 Future Enhancements
+1. Audio buffering and processing
+2. LC3 codec integration for LE Audio
+3. Complete BLE audio transmission
+4. Connection to LE Audio headphones or custom receiver app
+
+### Notes on BLE Audio
+
+**Current limitation:** Most consumer headphones (AirPods, Beats, etc.) use **Bluetooth Classic A2DP** for audio, not BLE. The current firmware uses HCI IPC which only supports **Bluetooth Low Energy (BLE)**.
+
+**Options for audio streaming:**
+- **LE Audio devices** - Newer headphones with LC3 codec support (e.g., Samsung Galaxy Buds2 Pro, Google Pixel Buds Pro)
+- **Custom receiver** - Create a macOS/iOS/Android app to receive audio over BLE L2CAP or GATT
+- **Bluetooth Classic** - Switch to different network core firmware supporting both BLE + Classic (complex)
 
 ## License
 
