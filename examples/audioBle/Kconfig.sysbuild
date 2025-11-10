@@ -1,0 +1,8 @@
+#
+# Sysbuild configuration for audioBle
+#
+# This enables the Bluetooth controller on the nRF5340 Network Core
+# We use HCI IPC (simpler than ipc_radio) for basic Bluetooth functionality
+#
+
+source "${ZEPHYR_BASE}/share/sysbuild/Kconfig"

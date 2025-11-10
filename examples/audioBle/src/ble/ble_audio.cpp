@@ -56,8 +56,9 @@ void BleAudio::scanCallback(const bt_addr_le_t *addr, int8_t rssi,
     char addr_str[BT_ADDR_LE_STR_LEN];
     bt_addr_le_to_str(addr, addr_str, sizeof(addr_str));
 
-    // Parse advertisement data for device name
+    // Parse advertisement data for device name and services
     char name[30] = {0};
+    bool has_audio_service = false;
     uint8_t *data_ptr = ad->data;
     uint8_t data_len = ad->len;
 
@@ -65,7 +66,7 @@ void BleAudio::scanCallback(const bt_addr_le_t *addr, int8_t rssi,
         uint8_t field_len = data_ptr[0];
         uint8_t field_type = data_ptr[1];
 
-        if (field_len == 0) {
+        if (field_len == 0 || field_len >= data_len) {
             break;
         }
 
@@ -77,7 +78,19 @@ void BleAudio::scanCallback(const bt_addr_le_t *addr, int8_t rssi,
             }
             memcpy(name, &data_ptr[2], name_len);
             name[name_len] = '\0';
-            break;
+        }
+        // Check for audio-related service UUIDs (A2DP Sink: 0x110B, Headset: 0x1108, etc.)
+        else if (field_type == BT_DATA_UUID16_SOME || field_type == BT_DATA_UUID16_ALL) {
+            for (size_t i = 2; i < field_len + 1; i += 2) {
+                if (i + 1 < field_len + 1) {
+                    uint16_t uuid = data_ptr[i] | (data_ptr[i + 1] << 8);
+                    // Common audio service UUIDs
+                    if (uuid == 0x110B || uuid == 0x110A || uuid == 0x1108 || 
+                        uuid == 0x111E || uuid == 0x110D) {
+                        has_audio_service = true;
+                    }
+                }
+            }
         }
 
         data_ptr += field_len + 1;
@@ -85,9 +98,11 @@ void BleAudio::scanCallback(const bt_addr_le_t *addr, int8_t rssi,
     }
 
     if (name[0] != '\0') {
-        LOG_INF("Found: %s [%s] RSSI: %d dBm", name, addr_str, rssi);
+        const char* type_hint = has_audio_service ? " [AUDIO]" : "";
+        LOG_INF("Found: %s%s [%s] RSSI: %d dBm", name, type_hint, addr_str, rssi);
     } else {
-        LOG_DBG("Found: [%s] RSSI: %d dBm", addr_str, rssi);
+        const char* type_hint = has_audio_service ? " [AUDIO]" : "";
+        LOG_INF("Found: <Unknown>%s [%s] RSSI: %d dBm", type_hint, addr_str, rssi);
     }
 }
 
@@ -195,16 +210,23 @@ int BleAudio::connect(const char* addr_str)
         stopScan();
     }
 
-    // Parse address string
+    // Parse address string - try public first (common for AirPods, headphones)
     bt_addr_le_t addr;
-    int err = bt_addr_le_from_str(addr_str, "random", &addr);
+    int err = bt_addr_le_from_str(addr_str, "public", &addr);
     if (err) {
-        // Try public address
-        err = bt_addr_le_from_str(addr_str, "public", &addr);
+        // Try random address
+        err = bt_addr_le_from_str(addr_str, "random", &addr);
         if (err) {
             LOG_ERR("Invalid address format: %s", addr_str);
             return -EINVAL;
         }
+    }
+
+    // Check if there's an existing connection object for this address
+    struct bt_conn *existing = bt_conn_lookup_addr_le(BT_ID_DEFAULT, &addr);
+    if (existing) {
+        LOG_WRN("Found existing connection object, unreferencing it");
+        bt_conn_unref(existing);
     }
 
     LOG_INF("Connecting to %s...", addr_str);
